@@ -22,10 +22,10 @@ public:
     class Node{
     public:
         friend class MPSCQueue<T>;
-        Node* volatile  next;
+        std::atomic<Node*> next;
     public:
         Node():next(nullptr){};
-    } __attribute__((__packed__));
+    };
 
 private:
     std::atomic<Node*>  tail;
@@ -34,9 +34,9 @@ private:
     Node*               head;
 
     void insert(Node& first, Node& last){
-      last.next = nullptr;
-      Node* prev = tail.exchange(&last, std::memory_order_relaxed);
-      prev->next = &first;
+      last.next.store(nullptr, std::memory_order_relaxed);
+      Node* prev = tail.exchange(&last, std::memory_order_acq_rel);
+      prev->next.store(&first, std::memory_order_release);
     }
 
 public:
@@ -52,15 +52,15 @@ public:
         if(head == &stub){                     // current chunk empty
             if (tail == &stub) return nullptr; // add CAS for block here
             // wait for producer in insert()
-            while(stub.next == nullptr) asm volatile("pause");
-            head = stub.next;                  // remove stub
+            while(stub.next.load(std::memory_order_acquire) == nullptr) asm volatile("pause");
+            head = stub.next.load(std::memory_order_acquire);                  // remove stub
             insert(stub, stub);                // re-insert stub at end
         }
         // wait for producer in insert()
-        while(head->next == nullptr) asm volatile("pause");
+        while(head->next.load(std::memory_order_acquire) == nullptr) asm volatile("pause");
         // retrieve and return first element
         Node* l = head;
-        head = head->next;
+        head = head->next.load(std::memory_order_acquire);
         return (T*)l;
     }
 };
@@ -76,10 +76,10 @@ public:
     class Node{
     public:
         friend class BlockingMPSCQueue<T>;
-        Node* volatile  next;
+        std::atomic<Node*> next;
     public:
         Node():next(nullptr){};
-    } __attribute__((__packed__));
+    };
 
 private:
     std::atomic<Node*>  tail;
@@ -88,11 +88,11 @@ private:
     Node*               head;
 
     bool insert(Node& first, Node& last){
-      last.next = nullptr;
-      Node* prev = tail.exchange(&last, std::memory_order_acquire);
+      last.next.store(nullptr, std::memory_order_relaxed);
+      Node* prev = tail.exchange(&last, std::memory_order_acq_rel);
       bool was_empty = ((uintptr_t)prev & 1) != 0;
       prev = (Node*)((uintptr_t)prev & ~1);
-      prev->next = &first;
+      prev->next.store(&first, std::memory_order_release);
       return was_empty;
     }
 
@@ -116,15 +116,15 @@ public:
                     return nullptr; //The Queue is empty
                 }//otherwise another thread is inserting
             // wait for producer in insert()
-            while(stub.next == nullptr) asm volatile("pause");
-            head = stub.next;                  // remove stub
+            while(stub.next.load(std::memory_order_acquire) == nullptr) asm volatile("pause");
+            head = stub.next.load(std::memory_order_acquire);                  // remove stub
             insert(stub, stub);                // re-insert stub at end
         }
         // wait for producer in insert()
-        while(head->next == nullptr) asm volatile("pause");
+        while(head->next.load(std::memory_order_acquire) == nullptr) asm volatile("pause");
         // retrieve and return first element
         Node* l = head;
-        head = head->next;
+        head = head->next.load(std::memory_order_acquire);
         return (T*)l;
     }
 };
@@ -139,7 +139,7 @@ class NonIntrusiveBlockingMPSCQueue {
 public:
     class Node {
         friend class NonIntrusiveBlockingMPSCQueue<T>;
-        Node* volatile next;
+        std::atomic<Node*> next;
         T*  state;
       public:
         constexpr Node(T* s) : next(nullptr), state(s) {}
@@ -147,7 +147,7 @@ public:
         void setState(T* s){ state = s;};
         T* getState(){return state;};
 
-    } __attribute__((__packed__));
+    };
 private:
     Node*   volatile    head;
     Node*               stub;
@@ -155,11 +155,11 @@ private:
     std::atomic<Node*>  tail;
 
     bool insert(Node& first, Node& last){
-      last.Node::next = nullptr;
-      Node* prev = tail.exchange(&last, std::memory_order_acquire);
+      last.Node::next.store(nullptr, std::memory_order_relaxed);
+      Node* prev = tail.exchange(&last, std::memory_order_acq_rel);
       bool was_empty = ((uintptr_t)prev & 1) != 0;
       prev = (Node*)((uintptr_t)prev & ~1);
-      prev->Node::next = &first;
+      prev->Node::next.store(&first, std::memory_order_release);
       return was_empty;
     }
 
@@ -179,7 +179,7 @@ public:
     Node* pop(){
         Node* hhead = head;
 l_retry:
-        Node* next = head->next;
+        Node* next = head->next.load(std::memory_order_acquire);
         if(next){
             head = next;
             hhead->state = next->state;
@@ -190,7 +190,7 @@ l_retry:
 
         if(head != ttail){                     // current chunk empty
             // wait for producer in insert()
-            while(head->next == nullptr) asm volatile("pause");
+            while(head->next.load(std::memory_order_acquire) == nullptr) asm volatile("pause");
             goto l_retry;
         }else{
             //If tail is marked empty, queue should not have been scheduled
